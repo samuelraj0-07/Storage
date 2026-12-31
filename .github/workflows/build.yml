@@ -40,7 +40,31 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Locate Gradle project root
+        id: locate
+        run: |
+          SETTINGS_FILE="$(find . -maxdepth 3 \( -name 'settings.gradle.kts' -o -name 'settings.gradle' \) -not -path './.git/*' | head -n 1)"
+          if [ -z "$SETTINGS_FILE" ]; then
+            ZIP_FILE="$(find . -maxdepth 2 -type f -iname '*.zip' -not -path './.git/*' | head -n 1)"
+            if [ -n "$ZIP_FILE" ]; then
+              echo "Extracting project archive: $ZIP_FILE"
+              mkdir -p extracted_project
+              unzip -q -o "$ZIP_FILE" -d extracted_project
+              SETTINGS_FILE="$(find extracted_project -maxdepth 3 \( -name 'settings.gradle.kts' -o -name 'settings.gradle' \) | head -n 1)"
+            fi
+          fi
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "ERROR: No settings.gradle.kts found (directly or inside any .zip file)."
+            echo "Files currently in repository root:"
+            ls -la
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          echo "Found Gradle project at: $PROJECT_DIR"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
       - name: Ensure debug keystore exists
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
@@ -59,15 +83,28 @@ jobs:
           fi
 
       - name: Run unit tests
-        run: gradle :app:testDebugUnitTest --no-daemon
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew :app:testDebugUnitTest --no-daemon
+          else
+            gradle :app:testDebugUnitTest --no-daemon
+          fi
 
       - name: Build debug APK
-        run: gradle :app:assembleDebug --no-daemon
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          if [ -f ./gradlew ]; then
+            ./gradlew :app:assembleDebug --no-daemon
+          else
+            gradle :app:assembleDebug --no-daemon
+          fi
 
       - name: Upload app-debug.apk artifact
         uses: actions/upload-artifact@v4
         with:
           name: mailquota-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
